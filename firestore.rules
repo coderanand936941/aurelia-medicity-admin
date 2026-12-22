@@ -1,0 +1,1298 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Aurelia Medicity (Shared Main & Admin Portal)
+// ===============================================================
+//
+// This single Firestore Security Rules file governs BOTH:
+//   1. Aurelia Medicity Main Website (public & patient portal)
+//   2. Aurelia Medicity Admin Website (doctor, staff & admin portal)
+//
+// Collection: users/{uid}
+//   - uid: string (required, matches doc ID, immutable)
+//   - email: string (required, valid email, max 254)
+//   - displayName: string (required, 1..100)
+//   - phone: string | null (optional, valid phone 7..25)
+//   - role: string (required, enum: 'patient' | 'doctor' | 'staff' | 'admin'; self-create forced to 'patient'; immutable for non-admins)
+//   - departmentId: string | null (optional, max 80; admin-only)
+//   - doctorId: string | null (optional, max 80; admin-only)
+//   - photoURL: string | null (optional, http(s) URL, max 2048)
+//   - dateOfBirth: string | timestamp | null (optional, max 30)
+//   - gender: string | null (optional, max 30)
+//   - bloodGroup: string | null (optional, max 10)
+//   - address: string | null (optional, max 300)
+//   - emergencyContactName: string | null (optional, max 100)
+//   - emergencyContactPhone: string | null (optional, valid phone 7..25)
+//   - emergencyContact: string | null (optional, max 120)
+//   - allergies: list | null (optional, max 30)
+//   - preferredLanguage: string | null (optional, enum: 'en' | 'hi')
+//   - medicalAlerts: string | null (optional, max 500)
+//   - insuranceProvider: string | null (optional, max 120)
+//   - insurancePolicyNumber: string | null (optional, max 80)
+//   - title: string | null (optional, max 80; admin-only)
+//   - active: bool | null (optional; admin-only)
+//   - createdAt: timestamp (optional, immutable)
+//   - updatedAt: timestamp (optional)
+//
+// Collection: hospital_stats/{docId}  (public live ER/bed metrics, NO PII)
+//   - id, label, erStatus, bloodBankStatus, note, updatedBy (bounded strings)
+//   - totalBeds, availableBeds, icuTotal, icuAvailable, erWaitMinutes,
+//     ambulancesAvailable, ambulancesDispatched, doctorsOnDuty,
+//     surgeriesToday, outpatientsToday, occupancyRate (bounded numbers >= 0)
+//   - updatedAt: timestamp (optional)
+//
+// Collection: departments/{deptId}  (public directory, NO PII)
+//   - id, name (req), slug, code, description, shortDescription,
+//     headDoctorId, headDoctorName, floor, building, extension, email,
+//     icon, imageUrl, color, opdHours (bounded strings)
+//   - services: list (optional, max 40)
+//   - bedCount, order (optional, bounded numbers >= 0)
+//   - emergencyAvailable, featured, active (optional, bool)
+//   - createdAt, updatedAt: timestamp (optional)
+//
+// Collection: doctors/{doctorId}  (public directory, NO private PII)
+//   - id, uid, name (req), title, specialty, subSpecialty, departmentId,
+//     departmentName, bio, photoUrl, roomNumber, floor, extension,
+//     nextAvailableDate (bounded strings)
+//   - qualifications: string (max 300) | list (max 20)
+//   - languages: list (max 15), availableDays: list (max 7), availableSlots: list (max 48)
+//   - experienceYears (0..80), consultationFee (0..1000000), rating (0..5), reviewCount (0..1000000)
+//   - acceptsTelemedicine, featured, active (optional, bool)
+//   - status: enum 'available' | 'in_surgery' | 'on_leave' | 'off_duty' | 'busy'
+//   - createdAt, updatedAt: timestamp (optional)
+//
+// Collection: health_packages/{packageId}  (public catalog, NO PII)
+//   - id, name (req), slug, category, description, shortDescription,
+//     currency, duration, preparations, recommendedFor, reportTime, imageUrl
+//   - price (req, 0..10000000), originalPrice (0..10000000), discountPercent (0..100),
+//     durationHours (0..168), testsCount (0..500), order (0..10000)
+//   - tests, inclusions: list (max 100)
+//   - fastingRequired, featured, popular, active (optional, bool)
+//   - createdAt, updatedAt: timestamp (optional)
+//
+// Collection: announcements/{announcementId}
+//   - id, title (req, 1..200), body/message (max 3000), ctaLabel (max 60),
+//     ctaUrl (http(s) URL or safe relative path), createdBy (max 128)
+//   - type: enum 'info' | 'warning' | 'urgent' | 'event' | 'maintenance' | 'campaign'
+//   - priority: enum 'low' | 'normal' | 'high' | 'critical'
+//   - audience: enum 'all' | 'patients' | 'staff' | 'doctors'
+//   - active: bool (required)
+//   - dismissible: bool (optional)
+//   - startsAt, endsAt, createdAt, updatedAt: timestamp (optional)
+//
+// Collection: appointment_slots/{slotKey}  (immutable slot lock, NO PII)
+//   - doctorId (req, 1..128)
+//   - date (req, YYYY-MM-DD)
+//   - timeSlot (req, 3..30)
+//   - patientUid (req, 1..128, == auth.uid on create)
+//   - appointmentId (req, 1..128)
+//   - createdAt: timestamp (optional)
+//
+// Collection: appointments/{appointmentId}
+//   - patientUid (req, immutable), doctorId (req, immutable for patient),
+//     departmentId (req, immutable for patient), date (req), timeSlot (req)
+//   - status: enum 'pending' | 'confirmed' | 'checked_in' | 'checked-in' | 'in_progress' | 'in-consultation' | 'completed' | 'cancelled' | 'no_show' | 'no-show'
+//   - paymentStatus: enum 'unpaid' | 'pending_verification' | 'paid' | 'refunded' | 'waived'
+//   - consultationFee (0..1000000, immutable for patient)
+//   - mode: enum 'in-person' | 'video' (optional)
+//   - patientAge (0..130, optional), patientGender (max 30, optional)
+//   - queuePosition (0..500, optional, staff-only), videoLink (http(s) URL max 500, optional, staff-only)
+//   - patientName, patientEmail, patientPhone, doctorName, departmentName,
+//     tokenCode, slotKey, invoiceId, roomNumber, visitType, symptoms, notes,
+//     doctorNotes, cancellationReason
+//   - createdAt (immutable), updatedAt: timestamp (optional)
+//
+// Collection: package_bookings/{bookingId}
+//   - patientUid (req, immutable), packageId (req, immutable for patient),
+//     packageName, preferredDate (req), preferredSlot, price (0..10000000, immutable for patient),
+//     currency, patientName, patientEmail, patientPhone, notes, cancellationReason, invoiceId
+//   - status: enum 'pending' | 'confirmed' | 'completed' | 'cancelled'
+//   - paymentStatus: enum 'unpaid' | 'pending_verification' | 'paid' | 'refunded' | 'waived'
+//   - createdAt (immutable), updatedAt: timestamp (optional)
+//
+// Collection: medical_records/{recordId}
+//   - id, patientUid (req, immutable), patientName, doctorId (req), doctorName,
+//     doctorUid, departmentId, departmentName, appointmentId, title (req, 1..200),
+//     summary, diagnosis, notes, attachmentUrl, fileUrl, followUpDate
+//   - recordType / type: enum 'prescription' | 'lab_report' | 'imaging' | 'discharge_summary' | 'consultation_note' | 'vaccination' | 'referral' | 'other'
+//   - status: enum 'draft' | 'final' | 'amended' | 'archived'
+//   - medications (list <= 50), labResults (list <= 100), items (list <= 100), attachments (list <= 20), vitals (map)
+//   - confidential (bool), date (req, timestamp or date string), createdAt (immutable), updatedAt
+//
+// Collection: invoices/{invoiceId}
+//   - id, invoiceNumber, patientUid (req, immutable), patientName, patientEmail,
+//     appointmentId, bookingId, currency, description, notes,
+//     paymentMethod (max 60), paymentReference (max 120), dueDate, paidAt
+//   - items (list <= 50)
+//   - subtotal, tax, discount, total, amount (numbers 0..100000000)
+//   - status: enum 'unpaid' | 'pending_verification' | 'paid' | 'overdue' | 'cancelled' | 'refunded' | 'waived'
+//   - createdAt (immutable), updatedAt: timestamp (optional)
+//
+// Collection: emergency_requests/{requestId}
+//   - id, requesterUid (null or == auth.uid on create; immutable), trackingCode (max 32),
+//     patientName (req, 1..120), phone (req, valid phone), location (req, 1..400),
+//     landmark (max 200), notes (max 1000)
+//   - severity: req, enum 'critical' | 'urgent' | 'standard'
+//   - type: req, enum 'ambulance' | 'er_callback' | 'trauma_alert'
+//   - status: req, enum 'requested' | 'acknowledged' | 'dispatched' | 'en_route' | 'arrived' | 'resolved' | 'cancelled'
+//   - assignedUnit, assignedDoctorId, dispatchNotes, etaMinutes (staff-only)
+//   - createdAt (immutable), updatedAt: timestamp (optional)
+//
+// Collection: mail_messages/{messageId}
+//   - id, threadId, parentMessageId, senderUid (req, immutable), senderEmail (req, valid email),
+//     senderName, senderRole (req, immutable, matches getUserData().role on create),
+//     recipientUid, recipientEmail (valid email), recipientName, recipientDepartment,
+//     subject (req, 1..200), body (req, 0..20000), folder, category, labels (list <= 20),
+//     attachments (list <= 10), priority, status ('draft' | 'sent' | 'delivered' | 'read' | 'replied' | 'archived'),
+//     read (bool), isRead (bool), starred (bool), starredBy (list <= 20),
+//     archived (bool), archivedBy (list <= 20), trashedBy (list <= 20),
+//     deletedBySender (bool), deletedByRecipient (bool),
+//     relatedAppointmentId, relatedRecordId, readAt, sentAt, createdAt (immutable), updatedAt
+//
+// Collection: mail_queue/{queueId}
+//   - senderUid (req, == auth.uid on create), senderEmail (opt, valid email), status (req, 'queued' on create),
+//     to (req, list of 1..10 valid emails), cc/bcc (opt, list of <= 10 valid emails),
+//     subject (opt, max 200), body/text (opt, max 20000), html (opt, max 50000),
+//     message (opt, Trigger Email map with subject/text/html), relatedMessageId,
+//     delivery (map, admin/backend only), createdAt, updatedAt
+//
+// Collection: reviews/{reviewId}
+//   - id, authorUid (req, immutable), authorName (max 100), doctorId, doctorName (max 120), departmentId, departmentName (max 120),
+//     appointmentId, title (max 150), comment (max 2000), rating (req, 1..5),
+//     approved (req, false on create; staff-only update), featured (bool; staff-only),
+//     verifiedVisit (bool; staff-only), staffReply (max 1000; staff-only),
+//     createdAt (immutable), updatedAt
+//
+// Collection: inquiries/{inquiryId}
+//   - id, name (req, 1..120), email (req, valid email), phone (opt, valid phone),
+//     subject (req, 1..200), message (req, 1..3000), departmentId,
+//     status (req, 'new' on create; enum 'new' | 'in_progress' | 'resolved' | 'closed'),
+//     assignedTo, staffNotes (staff-only), resolvedAt, createdAt (immutable), updatedAt
+//
+// Collection: audit_logs/{logId}  (append-only immutable)
+//   - id, actorUid (req, == auth.uid), actorEmail, actorName, actorRole,
+//     action (req, 1..100), resourceType (req, 1..80), resourceId (max 128),
+//     summary (max 500), metadata (map <= 20 keys), severity ('info' | 'warning' | 'critical'),
+//     createdAt (req, timestamp)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Core Auth & RBAC Helper Functions
+    // ===============================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function userExists() {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasRole(role) {
+      return isSignedIn() && (
+        ('role' in request.auth.token && request.auth.token.role == role) ||
+        (userExists() && getUserData().get('role', '') == role)
+      );
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        ('role' in request.auth.token && request.auth.token.role == 'admin') ||
+        (userExists() && getUserData().get('role', '') == 'admin')
+      );
+    }
+
+    function isStaff() {
+      return isSignedIn() && (
+        ('role' in request.auth.token && request.auth.token.role in ['staff', 'admin']) ||
+        (userExists() && getUserData().get('role', '') in ['staff', 'admin'])
+      );
+    }
+
+    function isDoctorOrStaff() {
+      return isSignedIn() && (
+        ('role' in request.auth.token && request.auth.token.role in ['doctor', 'staff', 'admin']) ||
+        (userExists() && getUserData().get('role', '') in ['doctor', 'staff', 'admin'])
+      );
+    }
+
+    function isEmailMatch(email) {
+      return isSignedIn() &&
+             email is string &&
+             email.size() > 0 &&
+             'email' in request.auth.token &&
+             request.auth.token.email is string &&
+             request.auth.token.email.size() > 0 &&
+             request.auth.token.email.lower() == email.lower();
+    }
+
+    // ===============================================================
+    // Generic Validation Helper Functions
+    // ===============================================================
+
+    function hasRequiredKeys(data, requiredKeys) {
+      return data.keys().hasAll(requiredKeys);
+    }
+
+    function noExtraKeys(data, allowedKeys) {
+      return data.keys().hasOnly(allowedKeys);
+    }
+
+    function unchangedKeys(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function onlyChangedKeys(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    function validString(field, minLen, maxLen) {
+      return field is string &&
+             field.size() >= minLen &&
+             field.size() <= maxLen;
+    }
+
+    function validOptionalString(data, key, maxLen) {
+      return !(key in data) ||
+             data[key] == null ||
+             (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function validOptionalBool(data, key) {
+      return !(key in data) || data[key] == null || data[key] is bool;
+    }
+
+    function validOptionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) ||
+             data[key] == null ||
+             (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function validOptionalTimestamp(data, key) {
+      return !(key in data) || data[key] == null || data[key] is timestamp;
+    }
+
+    function validDateString(dateStr) {
+      return dateStr is string &&
+             dateStr.matches("^\\d{4}-\\d{2}-\\d{2}$");
+    }
+
+    function validDateOrTimestamp(val) {
+      return val is timestamp || validDateString(val) ||
+             (val is string && val.size() >= 8 && val.size() <= 40 &&
+              val.matches("^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})?)?$"));
+    }
+
+    function validOptionalDateOrTimestamp(data, key) {
+      return !(key in data) || data[key] == null || data[key] == '' || validDateOrTimestamp(data[key]);
+    }
+
+    function validEmail(email) {
+      return email is string &&
+             email.size() >= 5 &&
+             email.size() <= 254 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function validOptionalEmail(data, key) {
+      return !(key in data) || data[key] == null || data[key] == '' || validEmail(data[key]);
+    }
+
+    function validPhone(phone) {
+      return phone is string &&
+             phone.size() >= 7 &&
+             phone.size() <= 25 &&
+             phone.matches("^[+]?[0-9\\s().-]+$");
+    }
+
+    function validOptionalPhone(data, key) {
+      return !(key in data) || data[key] == null || data[key] == '' || validPhone(data[key]);
+    }
+
+    function validUrl(url) {
+      return url is string &&
+             url.size() <= 2048 &&
+             (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function validOptionalUrl(data, key) {
+      return !(key in data) || data[key] == null || data[key] == '' || validUrl(data[key]);
+    }
+
+    function validOptionalCtaUrl(data, key) {
+      return !(key in data) ||
+             data[key] == null ||
+             data[key] == '' ||
+             validUrl(data[key]) ||
+             (data[key] is string && data[key].size() <= 512 && data[key].matches("^/[a-zA-Z0-9/_?=&.#-]*$"));
+    }
+
+    function validOptionalList(data, key, maxSize) {
+      return !(key in data) ||
+             data[key] == null ||
+             (data[key] is list && data[key].size() <= maxSize);
+    }
+
+    function isValidEmailAt(list, idx) {
+      return list.size() <= idx || validEmail(list[idx]);
+    }
+
+    function isValidEmailList(list, minSize, maxSize) {
+      return list is list &&
+             list.size() >= minSize &&
+             list.size() <= maxSize &&
+             isValidEmailAt(list, 0) &&
+             isValidEmailAt(list, 1) &&
+             isValidEmailAt(list, 2) &&
+             isValidEmailAt(list, 3) &&
+             isValidEmailAt(list, 4) &&
+             isValidEmailAt(list, 5) &&
+             isValidEmailAt(list, 6) &&
+             isValidEmailAt(list, 7) &&
+             isValidEmailAt(list, 8) &&
+             isValidEmailAt(list, 9);
+    }
+
+    function validOptionalEmailList(data, key, maxSize) {
+      return !(key in data) || data[key] == null || isValidEmailList(data[key], 0, maxSize);
+    }
+
+    // ===============================================================
+    // Domain Validator Functions (called on BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data, uid) {
+      let allowedKeys = [
+        'uid', 'email', 'displayName', 'phone', 'role', 'departmentId',
+        'doctorId', 'photoURL', 'dateOfBirth', 'gender', 'bloodGroup',
+        'address', 'emergencyContact', 'emergencyContactName',
+        'emergencyContactPhone', 'allergies', 'preferredLanguage',
+        'medicalAlerts', 'insuranceProvider', 'insurancePolicyNumber',
+        'title', 'active', 'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['uid', 'email', 'displayName', 'role']) &&
+             data.uid == uid &&
+             validString(data.uid, 1, 128) &&
+             validEmail(data.email) &&
+             validString(data.displayName, 1, 100) &&
+             validOptionalPhone(data, 'phone') &&
+             data.role in ['patient', 'doctor', 'staff', 'admin'] &&
+             validOptionalString(data, 'departmentId', 80) &&
+             validOptionalString(data, 'doctorId', 80) &&
+             validOptionalUrl(data, 'photoURL') &&
+             validOptionalDateOrTimestamp(data, 'dateOfBirth') &&
+             validOptionalString(data, 'gender', 30) &&
+             validOptionalString(data, 'bloodGroup', 10) &&
+             validOptionalString(data, 'address', 300) &&
+             validOptionalString(data, 'emergencyContact', 120) &&
+             validOptionalString(data, 'emergencyContactName', 100) &&
+             validOptionalPhone(data, 'emergencyContactPhone') &&
+             validOptionalList(data, 'allergies', 30) &&
+             (!('preferredLanguage' in data) || data.preferredLanguage == null ||
+               data.preferredLanguage in ['en', 'hi']) &&
+             validOptionalString(data, 'medicalAlerts', 500) &&
+             validOptionalString(data, 'insuranceProvider', 120) &&
+             validOptionalString(data, 'insurancePolicyNumber', 80) &&
+             validOptionalString(data, 'title', 80) &&
+             validOptionalBool(data, 'active') &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidHospitalStats(data) {
+      let allowedKeys = [
+        'id', 'label', 'totalBeds', 'availableBeds', 'icuTotal', 'icuAvailable',
+        'erWaitMinutes', 'erStatus', 'ambulancesAvailable', 'ambulancesDispatched',
+        'doctorsOnDuty', 'surgeriesToday', 'outpatientsToday', 'bloodBankStatus',
+        'occupancyRate', 'note', 'updatedAt', 'updatedBy'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             validOptionalString(data, 'id', 80) &&
+             validOptionalString(data, 'label', 120) &&
+             validOptionalNumber(data, 'totalBeds', 0, 100000) &&
+             validOptionalNumber(data, 'availableBeds', 0, 100000) &&
+             validOptionalNumber(data, 'icuTotal', 0, 10000) &&
+             validOptionalNumber(data, 'icuAvailable', 0, 10000) &&
+             validOptionalNumber(data, 'erWaitMinutes', 0, 1440) &&
+             validOptionalString(data, 'erStatus', 60) &&
+             validOptionalNumber(data, 'ambulancesAvailable', 0, 500) &&
+             validOptionalNumber(data, 'ambulancesDispatched', 0, 500) &&
+             validOptionalNumber(data, 'doctorsOnDuty', 0, 5000) &&
+             validOptionalNumber(data, 'surgeriesToday', 0, 1000) &&
+             validOptionalNumber(data, 'outpatientsToday', 0, 50000) &&
+             validOptionalString(data, 'bloodBankStatus', 100) &&
+             validOptionalNumber(data, 'occupancyRate', 0, 100) &&
+             validOptionalString(data, 'note', 500) &&
+             validOptionalTimestamp(data, 'updatedAt') &&
+             validOptionalString(data, 'updatedBy', 128);
+    }
+
+    function isValidDepartment(data) {
+      let allowedKeys = [
+        'id', 'name', 'slug', 'code', 'description', 'shortDescription',
+        'headDoctorId', 'headDoctorName', 'floor', 'building', 'extension',
+        'email', 'icon', 'imageUrl', 'color', 'services', 'bedCount',
+        'opdHours', 'emergencyAvailable', 'featured', 'active', 'order',
+        'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['name']) &&
+             validOptionalString(data, 'id', 80) &&
+             validString(data.name, 1, 120) &&
+             validOptionalString(data, 'slug', 120) &&
+             validOptionalString(data, 'code', 30) &&
+             validOptionalString(data, 'description', 3000) &&
+             validOptionalString(data, 'shortDescription', 300) &&
+             validOptionalString(data, 'headDoctorId', 128) &&
+             validOptionalString(data, 'headDoctorName', 120) &&
+             validOptionalString(data, 'floor', 40) &&
+             validOptionalString(data, 'building', 80) &&
+             validOptionalString(data, 'extension', 30) &&
+             validOptionalEmail(data, 'email') &&
+             validOptionalString(data, 'icon', 80) &&
+             validOptionalUrl(data, 'imageUrl') &&
+             validOptionalString(data, 'color', 40) &&
+             validOptionalList(data, 'services', 40) &&
+             validOptionalNumber(data, 'bedCount', 0, 10000) &&
+             validOptionalString(data, 'opdHours', 120) &&
+             validOptionalBool(data, 'emergencyAvailable') &&
+             validOptionalBool(data, 'featured') &&
+             validOptionalBool(data, 'active') &&
+             validOptionalNumber(data, 'order', 0, 10000) &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidDoctor(data) {
+      let allowedKeys = [
+        'id', 'uid', 'name', 'title', 'specialty', 'subSpecialty',
+        'departmentId', 'departmentName', 'qualifications', 'experienceYears',
+        'languages', 'bio', 'photoUrl', 'consultationFee', 'rating',
+        'reviewCount', 'availableDays', 'availableSlots', 'roomNumber',
+        'floor', 'extension', 'acceptsTelemedicine', 'featured', 'active',
+        'status', 'nextAvailableDate', 'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['name', 'departmentId']) &&
+             validOptionalString(data, 'id', 128) &&
+             validOptionalString(data, 'uid', 128) &&
+             validString(data.name, 1, 120) &&
+             validOptionalString(data, 'title', 100) &&
+             validOptionalString(data, 'specialty', 120) &&
+             validOptionalString(data, 'subSpecialty', 120) &&
+             validString(data.departmentId, 1, 80) &&
+             validOptionalString(data, 'departmentName', 120) &&
+             (!('qualifications' in data) || data.qualifications == null ||
+               validString(data.qualifications, 0, 300) ||
+               (data.qualifications is list && data.qualifications.size() <= 20)) &&
+             validOptionalNumber(data, 'experienceYears', 0, 80) &&
+             validOptionalList(data, 'languages', 15) &&
+             validOptionalString(data, 'bio', 3000) &&
+             validOptionalUrl(data, 'photoUrl') &&
+             validOptionalNumber(data, 'consultationFee', 0, 1000000) &&
+             validOptionalNumber(data, 'rating', 0, 5) &&
+             validOptionalNumber(data, 'reviewCount', 0, 1000000) &&
+             validOptionalList(data, 'availableDays', 7) &&
+             validOptionalList(data, 'availableSlots', 48) &&
+             validOptionalString(data, 'roomNumber', 40) &&
+             validOptionalString(data, 'floor', 40) &&
+             validOptionalString(data, 'extension', 30) &&
+             validOptionalBool(data, 'acceptsTelemedicine') &&
+             validOptionalBool(data, 'featured') &&
+             validOptionalBool(data, 'active') &&
+             (!('status' in data) || data.status == null ||
+               data.status in ['available', 'in_surgery', 'on_leave', 'off_duty', 'busy']) &&
+             validOptionalDateOrTimestamp(data, 'nextAvailableDate') &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidHealthPackage(data) {
+      let allowedKeys = [
+        'id', 'name', 'slug', 'category', 'description', 'shortDescription',
+        'price', 'originalPrice', 'discountPercent', 'currency', 'duration',
+        'durationHours', 'testsCount', 'tests', 'inclusions', 'preparations',
+        'recommendedFor', 'fastingRequired', 'reportTime', 'imageUrl',
+        'featured', 'popular', 'active', 'order', 'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['name', 'price']) &&
+             validOptionalString(data, 'id', 128) &&
+             validString(data.name, 1, 150) &&
+             validOptionalString(data, 'slug', 150) &&
+             validOptionalString(data, 'category', 80) &&
+             validOptionalString(data, 'description', 3000) &&
+             validOptionalString(data, 'shortDescription', 300) &&
+             data.price is number && data.price >= 0 && data.price <= 10000000 &&
+             validOptionalNumber(data, 'originalPrice', 0, 10000000) &&
+             validOptionalNumber(data, 'discountPercent', 0, 100) &&
+             validOptionalString(data, 'currency', 10) &&
+             validOptionalString(data, 'duration', 60) &&
+             validOptionalNumber(data, 'durationHours', 0, 168) &&
+             validOptionalNumber(data, 'testsCount', 0, 500) &&
+             validOptionalList(data, 'tests', 100) &&
+             validOptionalList(data, 'inclusions', 100) &&
+             validOptionalString(data, 'preparations', 2000) &&
+             validOptionalString(data, 'recommendedFor', 500) &&
+             validOptionalBool(data, 'fastingRequired') &&
+             validOptionalString(data, 'reportTime', 100) &&
+             validOptionalUrl(data, 'imageUrl') &&
+             validOptionalBool(data, 'featured') &&
+             validOptionalBool(data, 'popular') &&
+             validOptionalBool(data, 'active') &&
+             validOptionalNumber(data, 'order', 0, 10000) &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidAnnouncement(data) {
+      let allowedKeys = [
+        'id', 'title', 'body', 'message', 'type', 'priority', 'active',
+        'dismissible', 'ctaLabel', 'ctaUrl', 'audience', 'startsAt',
+        'endsAt', 'createdBy', 'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['title', 'active']) &&
+             validOptionalString(data, 'id', 128) &&
+             validString(data.title, 1, 200) &&
+             validOptionalString(data, 'body', 3000) &&
+             validOptionalString(data, 'message', 3000) &&
+             (!('type' in data) || data.type == null ||
+               data.type in ['info', 'warning', 'urgent', 'event', 'maintenance', 'campaign']) &&
+             (!('priority' in data) || data.priority == null ||
+               data.priority in ['low', 'normal', 'high', 'critical']) &&
+             data.active is bool &&
+             validOptionalBool(data, 'dismissible') &&
+             validOptionalString(data, 'ctaLabel', 60) &&
+             validOptionalCtaUrl(data, 'ctaUrl') &&
+             (!('audience' in data) || data.audience == null ||
+               data.audience in ['all', 'patients', 'staff', 'doctors']) &&
+             validOptionalTimestamp(data, 'startsAt') &&
+             validOptionalTimestamp(data, 'endsAt') &&
+             validOptionalString(data, 'createdBy', 128) &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidAppointmentSlot(data) {
+      let allowedKeys = ['doctorId', 'date', 'timeSlot', 'patientUid', 'appointmentId', 'createdAt'];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['doctorId', 'date', 'timeSlot', 'patientUid', 'appointmentId']) &&
+             validString(data.doctorId, 1, 128) &&
+             validDateString(data.date) &&
+             validString(data.timeSlot, 3, 30) &&
+             validString(data.patientUid, 1, 128) &&
+             validString(data.appointmentId, 1, 128) &&
+             validOptionalTimestamp(data, 'createdAt');
+    }
+
+    function isValidAppointment(data) {
+      let allowedKeys = [
+        'id', 'patientUid', 'patientName', 'patientEmail', 'patientPhone',
+        'patientAge', 'patientGender', 'doctorId', 'doctorName',
+        'departmentId', 'departmentName', 'date', 'timeSlot', 'slotKey',
+        'mode', 'visitType', 'status', 'paymentStatus', 'consultationFee',
+        'tokenCode', 'queuePosition', 'videoLink', 'invoiceId', 'roomNumber',
+        'symptoms', 'notes', 'doctorNotes', 'cancellationReason',
+        'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['patientUid', 'doctorId', 'departmentId', 'date', 'timeSlot', 'status', 'paymentStatus']) &&
+             validOptionalString(data, 'id', 128) &&
+             validString(data.patientUid, 1, 128) &&
+             validOptionalString(data, 'patientName', 120) &&
+             validOptionalEmail(data, 'patientEmail') &&
+             validOptionalPhone(data, 'patientPhone') &&
+             validOptionalNumber(data, 'patientAge', 0, 130) &&
+             validOptionalString(data, 'patientGender', 30) &&
+             validString(data.doctorId, 1, 128) &&
+             validOptionalString(data, 'doctorName', 120) &&
+             validString(data.departmentId, 1, 80) &&
+             validOptionalString(data, 'departmentName', 120) &&
+             validDateOrTimestamp(data.date) &&
+             validString(data.timeSlot, 3, 30) &&
+             validOptionalString(data, 'slotKey', 200) &&
+             (!('mode' in data) || data.mode == null ||
+               data.mode in ['in-person', 'video']) &&
+             (!('visitType' in data) || data.visitType == null ||
+               data.visitType in ['in_person', 'telemedicine', 'follow_up', 'emergency']) &&
+             data.status in ['pending', 'confirmed', 'checked_in', 'checked-in', 'in_progress', 'in-consultation', 'completed', 'cancelled', 'no_show', 'no-show'] &&
+             data.paymentStatus in ['unpaid', 'pending_verification', 'paid', 'refunded', 'waived'] &&
+             validOptionalNumber(data, 'consultationFee', 0, 1000000) &&
+             validOptionalString(data, 'tokenCode', 40) &&
+             validOptionalNumber(data, 'queuePosition', 0, 500) &&
+             (!('videoLink' in data) || data.videoLink == null || data.videoLink == '' ||
+               (validUrl(data.videoLink) && data.videoLink.size() <= 500)) &&
+             validOptionalString(data, 'invoiceId', 128) &&
+             validOptionalString(data, 'roomNumber', 40) &&
+             validOptionalString(data, 'symptoms', 2000) &&
+             validOptionalString(data, 'notes', 2000) &&
+             validOptionalString(data, 'doctorNotes', 4000) &&
+             validOptionalString(data, 'cancellationReason', 500) &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidPackageBooking(data) {
+      let allowedKeys = [
+        'id', 'patientUid', 'patientName', 'patientEmail', 'patientPhone',
+        'packageId', 'packageName', 'preferredDate', 'preferredSlot',
+        'price', 'currency', 'status', 'paymentStatus', 'invoiceId',
+        'notes', 'cancellationReason', 'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['patientUid', 'packageId', 'preferredDate', 'status']) &&
+             validOptionalString(data, 'id', 128) &&
+             validString(data.patientUid, 1, 128) &&
+             validOptionalString(data, 'patientName', 120) &&
+             validOptionalEmail(data, 'patientEmail') &&
+             validOptionalPhone(data, 'patientPhone') &&
+             validString(data.packageId, 1, 128) &&
+             validOptionalString(data, 'packageName', 150) &&
+             validDateOrTimestamp(data.preferredDate) &&
+             validOptionalString(data, 'preferredSlot', 40) &&
+             validOptionalNumber(data, 'price', 0, 10000000) &&
+             validOptionalString(data, 'currency', 10) &&
+             data.status in ['pending', 'confirmed', 'completed', 'cancelled'] &&
+             (!('paymentStatus' in data) || data.paymentStatus == null ||
+               data.paymentStatus in ['unpaid', 'pending_verification', 'paid', 'refunded', 'waived']) &&
+             validOptionalString(data, 'invoiceId', 128) &&
+             validOptionalString(data, 'notes', 1500) &&
+             validOptionalString(data, 'cancellationReason', 500) &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidVitals(vitals) {
+      return vitals == null || (
+        vitals is map &&
+        vitals.keys().hasOnly([
+          'bloodPressure', 'heartRate', 'temperature', 'oxygenSaturation',
+          'respiratoryRate', 'weight', 'height', 'bmi', 'bloodSugar'
+        ]) &&
+        validOptionalString(vitals, 'bloodPressure', 30) &&
+        validOptionalNumber(vitals, 'heartRate', 0, 350) &&
+        validOptionalNumber(vitals, 'temperature', 25, 48) &&
+        validOptionalNumber(vitals, 'oxygenSaturation', 0, 100) &&
+        validOptionalNumber(vitals, 'respiratoryRate', 0, 100) &&
+        validOptionalNumber(vitals, 'weight', 0, 600) &&
+        validOptionalNumber(vitals, 'height', 0, 300) &&
+        validOptionalNumber(vitals, 'bmi', 0, 150) &&
+        validOptionalNumber(vitals, 'bloodSugar', 0, 2000)
+      );
+    }
+
+    function isValidMedicalRecord(data) {
+      let allowedKeys = [
+        'id', 'patientUid', 'patientName', 'doctorId', 'doctorName', 'doctorUid',
+        'departmentId', 'departmentName', 'appointmentId', 'recordType', 'type',
+        'title', 'summary', 'diagnosis', 'notes', 'medications', 'labResults',
+        'items', 'vitals', 'attachments', 'attachmentUrl', 'fileUrl', 'date',
+        'followUpDate', 'status', 'confidential', 'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['patientUid', 'doctorId', 'title', 'date']) &&
+             validOptionalString(data, 'id', 128) &&
+             validString(data.patientUid, 1, 128) &&
+             validOptionalString(data, 'patientName', 120) &&
+             validString(data.doctorId, 1, 128) &&
+             validOptionalString(data, 'doctorName', 120) &&
+             validOptionalString(data, 'doctorUid', 128) &&
+             validOptionalString(data, 'departmentId', 80) &&
+             validOptionalString(data, 'departmentName', 120) &&
+             validOptionalString(data, 'appointmentId', 128) &&
+             (!('recordType' in data) || data.recordType == null ||
+               data.recordType in ['prescription', 'lab_report', 'imaging', 'discharge_summary', 'consultation_note', 'vaccination', 'referral', 'other']) &&
+             (!('type' in data) || data.type == null ||
+               data.type in ['lab_report', 'prescription', 'imaging', 'discharge_summary', 'consultation_note', 'vaccination', 'referral', 'other']) &&
+             validString(data.title, 1, 200) &&
+             validOptionalString(data, 'summary', 2000) &&
+             validOptionalString(data, 'diagnosis', 2000) &&
+             validOptionalString(data, 'notes', 5000) &&
+             validOptionalList(data, 'medications', 50) &&
+             validOptionalList(data, 'labResults', 100) &&
+             validOptionalList(data, 'items', 100) &&
+             (!('vitals' in data) || isValidVitals(data.vitals)) &&
+             validOptionalList(data, 'attachments', 20) &&
+             validOptionalUrl(data, 'attachmentUrl') &&
+             validOptionalUrl(data, 'fileUrl') &&
+             validDateOrTimestamp(data.date) &&
+             validOptionalDateOrTimestamp(data, 'followUpDate') &&
+             (!('status' in data) || data.status == null ||
+               data.status in ['draft', 'final', 'amended', 'archived']) &&
+             validOptionalBool(data, 'confidential') &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidInvoice(data) {
+      let allowedKeys = [
+        'id', 'invoiceNumber', 'patientUid', 'patientName', 'patientEmail',
+        'appointmentId', 'bookingId', 'items', 'subtotal', 'tax', 'discount',
+        'total', 'amount', 'currency', 'status', 'description', 'notes',
+        'paymentMethod', 'paymentReference', 'dueDate', 'paidAt',
+        'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['patientUid', 'status']) &&
+             validOptionalString(data, 'id', 128) &&
+             validOptionalString(data, 'invoiceNumber', 60) &&
+             validString(data.patientUid, 1, 128) &&
+             validOptionalString(data, 'patientName', 120) &&
+             validOptionalEmail(data, 'patientEmail') &&
+             validOptionalString(data, 'appointmentId', 128) &&
+             validOptionalString(data, 'bookingId', 128) &&
+             validOptionalList(data, 'items', 50) &&
+             validOptionalNumber(data, 'subtotal', 0, 100000000) &&
+             validOptionalNumber(data, 'tax', 0, 100000000) &&
+             validOptionalNumber(data, 'discount', 0, 100000000) &&
+             validOptionalNumber(data, 'total', 0, 100000000) &&
+             validOptionalNumber(data, 'amount', 0, 100000000) &&
+             validOptionalString(data, 'currency', 10) &&
+             data.status in ['unpaid', 'pending_verification', 'paid', 'overdue', 'cancelled', 'refunded', 'waived'] &&
+             validOptionalString(data, 'description', 500) &&
+             validOptionalString(data, 'notes', 1000) &&
+             validOptionalString(data, 'paymentMethod', 60) &&
+             validOptionalString(data, 'paymentReference', 120) &&
+             validOptionalDateOrTimestamp(data, 'dueDate') &&
+             validOptionalTimestamp(data, 'paidAt') &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidEmergencyRequest(data) {
+      let allowedKeys = [
+        'id', 'requesterUid', 'trackingCode', 'patientName', 'phone',
+        'location', 'landmark', 'notes', 'severity', 'type', 'status',
+        'assignedUnit', 'assignedDoctorId', 'dispatchNotes', 'etaMinutes',
+        'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['patientName', 'phone', 'location', 'severity', 'type', 'status']) &&
+             validOptionalString(data, 'id', 128) &&
+             validOptionalString(data, 'requesterUid', 128) &&
+             validOptionalString(data, 'trackingCode', 32) &&
+             validString(data.patientName, 1, 120) &&
+             validPhone(data.phone) &&
+             validString(data.location, 1, 400) &&
+             validOptionalString(data, 'landmark', 200) &&
+             validOptionalString(data, 'notes', 1000) &&
+             data.severity in ['critical', 'urgent', 'standard'] &&
+             data.type in ['ambulance', 'er_callback', 'trauma_alert'] &&
+             data.status in ['requested', 'acknowledged', 'dispatched', 'en_route', 'arrived', 'resolved', 'cancelled'] &&
+             validOptionalString(data, 'assignedUnit', 80) &&
+             validOptionalString(data, 'assignedDoctorId', 128) &&
+             validOptionalString(data, 'dispatchNotes', 1000) &&
+             validOptionalNumber(data, 'etaMinutes', 0, 300) &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidMailMessage(data) {
+      let allowedKeys = [
+        'id', 'threadId', 'parentMessageId', 'senderUid', 'senderEmail',
+        'senderName', 'senderRole', 'recipientUid', 'recipientEmail',
+        'recipientName', 'recipientDepartment', 'subject', 'body', 'folder',
+        'category', 'labels', 'attachments', 'priority', 'status', 'read',
+        'isRead', 'starred', 'starredBy', 'archived', 'archivedBy',
+        'trashedBy', 'deletedBySender', 'deletedByRecipient',
+        'relatedAppointmentId', 'relatedRecordId', 'readAt', 'sentAt',
+        'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['senderUid', 'senderEmail', 'senderRole', 'subject', 'body', 'status']) &&
+             validOptionalString(data, 'id', 128) &&
+             validOptionalString(data, 'threadId', 128) &&
+             validOptionalString(data, 'parentMessageId', 128) &&
+             validString(data.senderUid, 1, 128) &&
+             validEmail(data.senderEmail) &&
+             validOptionalString(data, 'senderName', 120) &&
+             data.senderRole in ['patient', 'doctor', 'staff', 'admin'] &&
+             validOptionalString(data, 'recipientUid', 128) &&
+             validOptionalEmail(data, 'recipientEmail') &&
+             validOptionalString(data, 'recipientName', 120) &&
+             validOptionalString(data, 'recipientDepartment', 80) &&
+             validString(data.subject, 1, 200) &&
+             validString(data.body, 0, 20000) &&
+             validOptionalString(data, 'folder', 40) &&
+             (!('category' in data) || data.category == null ||
+               data.category in ['general', 'appointment', 'lab_report', 'billing', 'insurance', 'prescription', 'feedback', 'urgent']) &&
+             validOptionalList(data, 'labels', 20) &&
+             validOptionalList(data, 'attachments', 10) &&
+             (!('priority' in data) || data.priority == null ||
+               data.priority in ['low', 'normal', 'high', 'urgent']) &&
+             data.status in ['draft', 'sent', 'delivered', 'read', 'replied', 'archived'] &&
+             validOptionalBool(data, 'read') &&
+             validOptionalBool(data, 'isRead') &&
+             validOptionalBool(data, 'starred') &&
+             validOptionalList(data, 'starredBy', 20) &&
+             validOptionalBool(data, 'archived') &&
+             validOptionalList(data, 'archivedBy', 20) &&
+             validOptionalList(data, 'trashedBy', 20) &&
+             validOptionalBool(data, 'deletedBySender') &&
+             validOptionalBool(data, 'deletedByRecipient') &&
+             validOptionalString(data, 'relatedAppointmentId', 128) &&
+             validOptionalString(data, 'relatedRecordId', 128) &&
+             validOptionalTimestamp(data, 'readAt') &&
+             validOptionalTimestamp(data, 'sentAt') &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidMailQueueMessagePayload(msg) {
+      return msg == null || (
+        msg is map &&
+        msg.keys().hasOnly(['subject', 'text', 'html']) &&
+        validOptionalString(msg, 'subject', 200) &&
+        validOptionalString(msg, 'text', 20000) &&
+        validOptionalString(msg, 'html', 50000)
+      );
+    }
+
+    function isValidMailQueue(data) {
+      let allowedKeys = [
+        'id', 'senderUid', 'senderEmail', 'status', 'to', 'cc', 'bcc',
+        'subject', 'body', 'text', 'html', 'message', 'relatedMessageId',
+        'delivery', 'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['senderUid', 'status', 'to']) &&
+             validOptionalString(data, 'id', 128) &&
+             validString(data.senderUid, 1, 128) &&
+             validOptionalEmail(data, 'senderEmail') &&
+             data.status in ['queued', 'processing', 'sent', 'failed'] &&
+             isValidEmailList(data.to, 1, 10) &&
+             validOptionalEmailList(data, 'cc', 10) &&
+             validOptionalEmailList(data, 'bcc', 10) &&
+             validOptionalString(data, 'subject', 200) &&
+             validOptionalString(data, 'body', 20000) &&
+             validOptionalString(data, 'text', 20000) &&
+             validOptionalString(data, 'html', 50000) &&
+             (!('message' in data) || isValidMailQueueMessagePayload(data.message)) &&
+             validOptionalString(data, 'relatedMessageId', 128) &&
+             (!('delivery' in data) || data.delivery == null ||
+               (data.delivery is map && data.delivery.size() <= 20)) &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidReview(data) {
+      let allowedKeys = [
+        'id', 'authorUid', 'authorName', 'doctorId', 'doctorName',
+        'departmentId', 'departmentName', 'appointmentId', 'title', 'comment',
+        'rating', 'approved', 'featured', 'verifiedVisit', 'staffReply',
+        'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['authorUid', 'rating', 'approved']) &&
+             validOptionalString(data, 'id', 128) &&
+             validString(data.authorUid, 1, 128) &&
+             validOptionalString(data, 'authorName', 100) &&
+             validOptionalString(data, 'doctorId', 128) &&
+             validOptionalString(data, 'doctorName', 120) &&
+             validOptionalString(data, 'departmentId', 80) &&
+             validOptionalString(data, 'departmentName', 120) &&
+             validOptionalString(data, 'appointmentId', 128) &&
+             validOptionalString(data, 'title', 150) &&
+             validOptionalString(data, 'comment', 2000) &&
+             data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+             data.approved is bool &&
+             validOptionalBool(data, 'featured') &&
+             validOptionalBool(data, 'verifiedVisit') &&
+             validOptionalString(data, 'staffReply', 1000) &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidInquiry(data) {
+      let allowedKeys = [
+        'id', 'name', 'email', 'phone', 'subject', 'message', 'departmentId',
+        'status', 'assignedTo', 'staffNotes', 'resolvedAt', 'createdAt', 'updatedAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['name', 'email', 'subject', 'message', 'status']) &&
+             validOptionalString(data, 'id', 128) &&
+             validString(data.name, 1, 120) &&
+             validEmail(data.email) &&
+             validOptionalPhone(data, 'phone') &&
+             validString(data.subject, 1, 200) &&
+             validString(data.message, 1, 3000) &&
+             validOptionalString(data, 'departmentId', 80) &&
+             data.status in ['new', 'in_progress', 'resolved', 'closed'] &&
+             validOptionalString(data, 'assignedTo', 128) &&
+             validOptionalString(data, 'staffNotes', 2000) &&
+             validOptionalTimestamp(data, 'resolvedAt') &&
+             validOptionalTimestamp(data, 'createdAt') &&
+             validOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidAuditLog(data) {
+      let allowedKeys = [
+        'id', 'actorUid', 'actorEmail', 'actorName', 'actorRole', 'action',
+        'resourceType', 'resourceId', 'summary', 'metadata', 'severity', 'createdAt'
+      ];
+      return noExtraKeys(data, allowedKeys) &&
+             hasRequiredKeys(data, ['actorUid', 'action', 'resourceType', 'createdAt']) &&
+             validOptionalString(data, 'id', 128) &&
+             validString(data.actorUid, 1, 128) &&
+             validOptionalEmail(data, 'actorEmail') &&
+             validOptionalString(data, 'actorName', 120) &&
+             (!('actorRole' in data) || data.actorRole == null ||
+               data.actorRole in ['doctor', 'staff', 'admin']) &&
+             validString(data.action, 1, 100) &&
+             validString(data.resourceType, 1, 80) &&
+             validOptionalString(data, 'resourceId', 128) &&
+             validOptionalString(data, 'summary', 500) &&
+             (!('metadata' in data) || data.metadata == null ||
+               (data.metadata is map && data.metadata.size() <= 20)) &&
+             (!('severity' in data) || data.severity == null ||
+               data.severity in ['info', 'warning', 'critical']) &&
+             data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Patient-Specific Restricted Update Guards
+    // ===============================================================
+
+    function isValidPatientAppointmentUpdate() {
+      return isSignedIn() &&
+             resource.data.patientUid == request.auth.uid &&
+             resource.data.status in ['pending', 'confirmed'] &&
+             unchangedKeys([
+               'patientUid', 'doctorId', 'departmentId', 'doctorName',
+               'departmentName', 'consultationFee', 'paymentStatus',
+               'tokenCode', 'queuePosition', 'videoLink', 'invoiceId',
+               'doctorNotes', 'roomNumber', 'createdAt'
+             ]) &&
+             onlyChangedKeys([
+               'status', 'date', 'timeSlot', 'slotKey', 'symptoms',
+               'cancellationReason', 'updatedAt'
+             ]) &&
+             (
+               request.resource.data.status == 'cancelled' ||
+               request.resource.data.status == resource.data.status
+             );
+    }
+
+    function isValidPatientPackageBookingUpdate() {
+      return isSignedIn() &&
+             resource.data.patientUid == request.auth.uid &&
+             resource.data.status in ['pending', 'confirmed'] &&
+             request.resource.data.status == 'cancelled' &&
+             unchangedKeys([
+               'patientUid', 'packageId', 'packageName', 'price',
+               'currency', 'paymentStatus', 'invoiceId', 'createdAt'
+             ]) &&
+             onlyChangedKeys(['status', 'cancellationReason', 'updatedAt']);
+    }
+
+    function isValidPatientInvoiceUpdate() {
+      return isSignedIn() &&
+             resource.data.patientUid == request.auth.uid &&
+             resource.data.status == 'unpaid' &&
+             request.resource.data.status == 'pending_verification' &&
+             onlyChangedKeys(['status', 'paymentMethod', 'paymentReference', 'updatedAt']) &&
+             validString(request.resource.data.paymentMethod, 1, 60) &&
+             validString(request.resource.data.paymentReference, 1, 120);
+    }
+
+    // ===============================================================
+    // Collection Security Rules
+    // ===============================================================
+
+    // Users — private profile records; role escalation strictly blocked
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isDoctorOrStaff();
+
+      allow create: if isValidUser(request.resource.data, uid) && (
+        (
+          isOwner(uid) &&
+          request.resource.data.uid == uid &&
+          request.resource.data.role == 'patient' &&
+          (!('departmentId' in request.resource.data) || request.resource.data.departmentId == null) &&
+          (!('doctorId' in request.resource.data) || request.resource.data.doctorId == null) &&
+          (!('title' in request.resource.data) || request.resource.data.title == null) &&
+          (!('active' in request.resource.data) || request.resource.data.active == true)
+        ) ||
+        isAdmin()
+      );
+
+      allow update: if isValidUser(request.resource.data, uid) && (
+        isAdmin() ||
+        (
+          isOwner(uid) &&
+          unchangedKeys(['role', 'uid', 'createdAt', 'departmentId', 'doctorId', 'title', 'active'])
+        )
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // Hospital live stats — public read (explicitly requested, NO PII)
+    match /hospital_stats/{docId} {
+      allow read: if true;
+      allow create, update: if isStaff() && isValidHospitalStats(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Departments directory — public read (NO PII)
+    match /departments/{deptId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidDepartment(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Doctors directory — public read (NO private PII)
+    match /doctors/{doctorId} {
+      allow read: if true;
+      allow create, update: if isStaff() && isValidDoctor(request.resource.data);
+      allow delete: if isStaff();
+    }
+
+    // Health checkup packages — public read (NO PII)
+    match /health_packages/{packageId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidHealthPackage(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Announcements — public read for active items only
+    match /announcements/{announcementId} {
+      allow read: if resource.data.active == true || isDoctorOrStaff();
+      allow create, update: if isStaff() && isValidAnnouncement(request.resource.data);
+      allow delete: if isStaff();
+    }
+
+    // Appointment slots — immutable double-booking locks (public availability, NO PII)
+    match /appointment_slots/{slotKey} {
+      allow read: if true;
+      allow create: if isSignedIn() &&
+                       isValidAppointmentSlot(request.resource.data) &&
+                       request.resource.data.patientUid == request.auth.uid;
+      allow update: if false;
+      allow delete: if isSignedIn() &&
+                       (resource.data.patientUid == request.auth.uid || isStaff());
+    }
+
+    // Appointments — patient owns booking; doctor/staff manage clinical workflow
+    match /appointments/{appointmentId} {
+      allow read: if isSignedIn() &&
+                     (resource.data.patientUid == request.auth.uid || isDoctorOrStaff());
+
+      allow create: if isSignedIn() &&
+                       isValidAppointment(request.resource.data) &&
+                       request.resource.data.patientUid == request.auth.uid &&
+                       request.resource.data.status in ['confirmed', 'pending'] &&
+                       request.resource.data.paymentStatus == 'unpaid' &&
+                       (!('doctorNotes' in request.resource.data) || request.resource.data.doctorNotes == null) &&
+                       (!('queuePosition' in request.resource.data) || request.resource.data.queuePosition == null) &&
+                       (!('videoLink' in request.resource.data) || request.resource.data.videoLink == null);
+
+      allow update: if isValidAppointment(request.resource.data) && (
+        (isDoctorOrStaff() && unchangedKeys(['patientUid', 'createdAt'])) ||
+        isValidPatientAppointmentUpdate()
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // Package bookings — patient creates pending & may cancel; staff manages fulfillment
+    match /package_bookings/{bookingId} {
+      allow read: if isSignedIn() &&
+                     (resource.data.patientUid == request.auth.uid || isStaff());
+
+      allow create: if isSignedIn() &&
+                       isValidPackageBooking(request.resource.data) &&
+                       request.resource.data.patientUid == request.auth.uid &&
+                       request.resource.data.status == 'pending' &&
+                       (!('paymentStatus' in request.resource.data) || request.resource.data.paymentStatus == 'unpaid');
+
+      allow update: if isValidPackageBooking(request.resource.data) && (
+        (isStaff() && unchangedKeys(['patientUid', 'createdAt'])) ||
+        isValidPatientPackageBookingUpdate()
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // Medical records — strict clinical confidentiality
+    match /medical_records/{recordId} {
+      allow read: if isSignedIn() &&
+                     (resource.data.patientUid == request.auth.uid || isDoctorOrStaff());
+      allow create: if isDoctorOrStaff() && isValidMedicalRecord(request.resource.data);
+      allow update: if isDoctorOrStaff() &&
+                       isValidMedicalRecord(request.resource.data) &&
+                       unchangedKeys(['patientUid', 'createdAt']);
+      allow delete: if isAdmin();
+    }
+
+    // Invoices — patients may only submit payment reference for verification
+    match /invoices/{invoiceId} {
+      allow read: if isSignedIn() &&
+                     (resource.data.patientUid == request.auth.uid || isStaff());
+      allow create: if isStaff() && isValidInvoice(request.resource.data);
+      allow update: if isValidInvoice(request.resource.data) && (
+        (isStaff() && unchangedKeys(['patientUid', 'createdAt'])) ||
+        isValidPatientInvoiceUpdate()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Emergency requests — public intake allowed for urgent unauthenticated patients
+    match /emergency_requests/{requestId} {
+      allow read: if isDoctorOrStaff() ||
+                     (isSignedIn() && resource.data.get('requesterUid', null) == request.auth.uid);
+
+      allow create: if isValidEmergencyRequest(request.resource.data) &&
+                       request.resource.data.status == 'requested' &&
+                       (
+                         !('requesterUid' in request.resource.data) ||
+                         request.resource.data.requesterUid == null ||
+                         (isSignedIn() && request.resource.data.requesterUid == request.auth.uid)
+                       ) &&
+                       (!('assignedUnit' in request.resource.data) || request.resource.data.assignedUnit == null) &&
+                       (!('assignedDoctorId' in request.resource.data) || request.resource.data.assignedDoctorId == null) &&
+                       (!('dispatchNotes' in request.resource.data) || request.resource.data.dispatchNotes == null) &&
+                       (!('etaMinutes' in request.resource.data) || request.resource.data.etaMinutes == null);
+
+      allow update: if isDoctorOrStaff() &&
+                       isValidEmergencyRequest(request.resource.data) &&
+                       unchangedKeys(['requesterUid', 'createdAt']);
+
+      allow delete: if isAdmin();
+    }
+
+    // Internal mail messages — sender, recipient, email match, department staff, or admin
+    match /mail_messages/{messageId} {
+      allow read: if isSignedIn() && (
+        resource.data.senderUid == request.auth.uid ||
+        (resource.data.status != 'draft' && (
+          resource.data.get('recipientUid', null) == request.auth.uid ||
+          isEmailMatch(resource.data.get('recipientEmail', '')) ||
+          isEmailMatch(resource.data.get('senderEmail', '')) ||
+          (isDoctorOrStaff() && resource.data.get('recipientDepartment', null) != null)
+        )) ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidMailMessage(request.resource.data) &&
+                       request.resource.data.senderUid == request.auth.uid &&
+                       request.resource.data.status in ['draft', 'sent'] &&
+                       (
+                         (userExists() && request.resource.data.senderRole == getUserData().get('role', '')) ||
+                         (!userExists() && 'role' in request.auth.token && request.resource.data.senderRole == request.auth.token.role)
+                       ) &&
+                       (isEmailMatch(request.resource.data.senderEmail) || isStaff());
+
+      allow update: if isSignedIn() &&
+                       isValidMailMessage(request.resource.data) &&
+                       unchangedKeys(['senderUid', 'senderRole', 'createdAt']) && (
+        // Sender editing their own draft (may change recipient/subject/body and send it)
+        (
+          resource.data.senderUid == request.auth.uid &&
+          resource.data.status == 'draft' &&
+          request.resource.data.status in ['draft', 'sent']
+        ) ||
+        // Non-draft updates: core message headers stay immutable
+        (
+          resource.data.status != 'draft' &&
+          unchangedKeys(['senderEmail', 'recipientEmail', 'subject', 'body']) &&
+          (
+            resource.data.senderUid == request.auth.uid ||
+            resource.data.get('recipientUid', null) == request.auth.uid ||
+            isEmailMatch(resource.data.get('recipientEmail', '')) ||
+            (isDoctorOrStaff() && resource.data.get('recipientDepartment', null) != null) ||
+            isAdmin()
+          )
+        ) ||
+        isAdmin()
+      );
+
+      allow delete: if isAdmin() ||
+                       (isSignedIn() &&
+                        resource.data.senderUid == request.auth.uid &&
+                        resource.data.status == 'draft');
+    }
+
+    // Outbound email queue (e.g. Trigger Email extension)
+    match /mail_queue/{queueId} {
+      allow read: if isSignedIn() &&
+                     (resource.data.senderUid == request.auth.uid || isStaff());
+
+      allow create: if isSignedIn() &&
+                       isValidMailQueue(request.resource.data) &&
+                       request.resource.data.senderUid == request.auth.uid &&
+                       request.resource.data.status == 'queued' &&
+                       (!('delivery' in request.resource.data) || request.resource.data.delivery == null);
+
+      allow update, delete: if isAdmin();
+    }
+
+    // Patient reviews — require staff approval before becoming public
+    match /reviews/{reviewId} {
+      allow read: if resource.data.approved == true ||
+                     isStaff() ||
+                     (isSignedIn() && resource.data.authorUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidReview(request.resource.data) &&
+                       request.resource.data.authorUid == request.auth.uid &&
+                       request.resource.data.approved == false &&
+                       (!('featured' in request.resource.data) || request.resource.data.featured == false) &&
+                       (!('verifiedVisit' in request.resource.data) || request.resource.data.verifiedVisit == false) &&
+                       (!('staffReply' in request.resource.data) || request.resource.data.staffReply == null);
+
+      allow update: if isStaff() &&
+                       isValidReview(request.resource.data) &&
+                       unchangedKeys(['authorUid', 'createdAt']);
+
+      allow delete: if isStaff();
+    }
+
+    // Public contact inquiries — write-only intake for visitors; staff manages
+    match /inquiries/{inquiryId} {
+      allow read: if isStaff();
+
+      allow create: if isValidInquiry(request.resource.data) &&
+                       request.resource.data.status == 'new' &&
+                       (!('assignedTo' in request.resource.data) || request.resource.data.assignedTo == null) &&
+                       (!('staffNotes' in request.resource.data) || request.resource.data.staffNotes == null) &&
+                       (!('resolvedAt' in request.resource.data) || request.resource.data.resolvedAt == null);
+
+      allow update: if isStaff() &&
+                       isValidInquiry(request.resource.data) &&
+                       unchangedKeys(['createdAt']);
+
+      allow delete: if isStaff();
+    }
+
+    // Audit logs — strictly append-only, admin-readable
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isDoctorOrStaff() &&
+                       isValidAuditLog(request.resource.data) &&
+                       request.resource.data.actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Default deny fallback for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
